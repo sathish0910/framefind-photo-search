@@ -86,9 +86,20 @@ async function listImages(link, env, pageToken = '') {
   const response = await drive('files?' + params, env, folder.key ? folder.id + '/' + folder.key : '');
   const page = await response.json();
   const items = page.files || [];
+  if (!env.EVENT_TOKEN_SECRET) throw new HttpError(503, 'Worker secret EVENT_TOKEN_SECRET is missing.');
+  const files = await Promise.all(items.filter(item => item.mimeType.startsWith('image/')).map(async item => ({
+    ...item,
+    imageToken: await tokenFor({
+      id: item.id,
+      folderId: folder.id,
+      folderKey: folder.key,
+      resourceKey: item.resourceKey || '',
+      exp: Date.now() + TTL_MS
+    }, env.EVENT_TOKEN_SECRET)
+  })));
   return {
     folder,
-    files: items.filter(item => item.mimeType.startsWith('image/')),
+    files,
     folders: items.filter(item => item.mimeType === 'application/vnd.google-apps.folder'),
     nextPageToken: page.nextPageToken || ''
   };
@@ -138,30 +149,12 @@ export default {
       }
 
       if (request.method === 'GET' && url.pathname === '/api/image') {
-        const folderLink = url.searchParams.get('folder') || '';
-        const folder = folderInfo(folderLink);
-        const id = url.searchParams.get('id') || '';
-        const fileKey = url.searchParams.get('resourceKey') || '';
-        let parentPath;
-        try { parentPath = JSON.parse(url.searchParams.get('parentPath') || '[]'); } catch { throw new HttpError(400, 'Invalid image parent path.'); }
-        if (!Array.isArray(parentPath) || parentPath.length > 20 || parentPath.some(item => !item || !/^[\w-]+$/.test(item.id) || (item.resourceKey && !/^[\w-]+$/.test(item.resourceKey)))) throw new HttpError(400, 'Invalid image parent path.');
-        if (!folder?.id || !/^[\w-]+$/.test(id)) throw new HttpError(400, 'Invalid image request.');
-        let expectedParent = folder.id;
-        const ancestorKeys = [folder.key ? folder.id + '/' + folder.key : ''];
-        for (const ancestor of parentPath) {
-          if (ancestor.resourceKey) ancestorKeys.push(ancestor.id + '/' + ancestor.resourceKey);
-          const ancestorParams = new URLSearchParams({ key: env.GOOGLE_DRIVE_API_KEY || '', fields: 'id,parents,mimeType', supportsAllDrives: 'true' });
-          const meta = await (await drive('files/' + encodeURIComponent(ancestor.id) + '?' + ancestorParams, env, ancestorKeys.join(','))).json();
-          if (meta.mimeType !== 'application/vnd.google-apps.folder' || !meta.parents?.includes(expectedParent)) throw new HttpError(403, 'Image folder is not inside this event folder.');
-          expectedParent = ancestor.id;
-        }
-        const keys = [...ancestorKeys, fileKey ? id + '/' + fileKey : ''].filter(Boolean).join(',');
-        const metadataParams = new URLSearchParams({ key: env.GOOGLE_DRIVE_API_KEY || '', fields: 'id,parents,mimeType', supportsAllDrives: 'true' });
-        const metadata = await (await drive('files/' + encodeURIComponent(id) + '?' + metadataParams, env, keys)).json();
-        if (!metadata.parents?.includes(expectedParent)) throw new HttpError(403, 'Image is not in this event folder.');
+        const payload = await readToken(url.searchParams.get('token') || '', env.EVENT_TOKEN_SECRET);
+        if (!/^[\w-]+$/.test(payload.id || '') || !/^[\w-]+$/.test(payload.folderId || '') || (payload.resourceKey && !/^[\w-]+$/.test(payload.resourceKey)) || (payload.folderKey && !/^[\w-]+$/.test(payload.folderKey))) throw new HttpError(400, 'Invalid image token.');
+        const keys = [payload.folderKey ? payload.folderId + '/' + payload.folderKey : '', payload.resourceKey ? payload.id + '/' + payload.resourceKey : ''].filter(Boolean).join(',');
         const mediaParams = new URLSearchParams({ key: env.GOOGLE_DRIVE_API_KEY || '', alt: 'media', supportsAllDrives: 'true' });
-        const media = await drive('files/' + encodeURIComponent(id) + '?' + mediaParams, env, keys);
-        return new Response(media.body, { status: 200, headers: { ...cors, 'Content-Type': metadata.mimeType || 'application/octet-stream', 'Cache-Control': 'private, max-age=300' } });
+        const media = await drive('files/' + encodeURIComponent(payload.id) + '?' + mediaParams, env, keys);
+        return new Response(media.body, { status: 200, headers: { ...cors, 'Content-Type': media.headers.get('content-type') || 'application/octet-stream', 'Cache-Control': 'private, max-age=300' } });
       }
 
       throw new HttpError(404, 'Not found.');
