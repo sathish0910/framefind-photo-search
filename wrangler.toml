@@ -2,3 +2,14 @@ name = "framefind-api"
 main = "worker.js"
 compatibility_date = "2026-12-19"
 workers_dev = true
+preview_urls = true
+
+[vars]
+APP_ORIGIN = "https://sathish0910.github.io"
+APP_PUBLIC_URL = "https://sathish0910.github.io/framefind-photo-search/"
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
