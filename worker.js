@@ -152,6 +152,15 @@ export default {
         const payload = await readToken(url.searchParams.get('token') || '', env.EVENT_TOKEN_SECRET);
         if (!/^[\w-]+$/.test(payload.id || '') || !/^[\w-]+$/.test(payload.folderId || '') || (payload.resourceKey && !/^[\w-]+$/.test(payload.resourceKey)) || (payload.folderKey && !/^[\w-]+$/.test(payload.folderKey))) throw new HttpError(400, 'Invalid image token.');
         const keys = [payload.folderKey ? payload.folderId + '/' + payload.folderKey : '', payload.resourceKey ? payload.id + '/' + payload.resourceKey : ''].filter(Boolean).join(',');
+        const thumbnailUrl = new URL('https://drive.google.com/thumbnail');
+        thumbnailUrl.searchParams.set('id', payload.id);
+        thumbnailUrl.searchParams.set('sz', 'w1280');
+        if (payload.resourceKey) thumbnailUrl.searchParams.set('resourcekey', payload.resourceKey);
+        let thumbnail;
+        try { thumbnail = await fetch(thumbnailUrl); } catch { /* use the full-size Drive API response */ }
+        if (thumbnail?.ok && thumbnail.headers.get('content-type')?.startsWith('image/')) {
+          return new Response(thumbnail.body, { status: 200, headers: { ...cors, 'Content-Type': thumbnail.headers.get('content-type'), 'Cache-Control': 'private, max-age=300' } });
+        }
         const mediaParams = new URLSearchParams({ key: env.GOOGLE_DRIVE_API_KEY || '', alt: 'media', supportsAllDrives: 'true' });
         const media = await drive('files/' + encodeURIComponent(payload.id) + '?' + mediaParams, env, keys);
         return new Response(media.body, { status: 200, headers: { ...cors, 'Content-Type': media.headers.get('content-type') || 'application/octet-stream', 'Cache-Control': 'private, max-age=300' } });
