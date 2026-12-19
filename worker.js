@@ -76,7 +76,7 @@ async function verifyFolder(link, env) {
 async function listImages(link, env, pageToken = '') {
   const folder = folderInfo(link);
   if (!folder?.id) throw new HttpError(400, 'Paste a valid Google Drive folder link.');
-  const query = "'" + folder.id + "' in parents and trashed = false and mimeType contains 'image/'";
+  const query = "'" + folder.id + "' in parents and trashed = false and (mimeType contains 'image/' or mimeType = 'application/vnd.google-apps.folder')";
   const params = new URLSearchParams({
     key: env.GOOGLE_DRIVE_API_KEY || '', q: query, pageSize: '100', orderBy: 'name',
     fields: 'nextPageToken,files(id,name,mimeType,resourceKey)',
@@ -85,7 +85,13 @@ async function listImages(link, env, pageToken = '') {
   if (pageToken) params.set('pageToken', pageToken);
   const response = await drive('files?' + params, env, folder.key ? folder.id + '/' + folder.key : '');
   const page = await response.json();
-  return { folder, files: page.files || [], nextPageToken: page.nextPageToken || '' };
+  const items = page.files || [];
+  return {
+    folder,
+    files: items.filter(item => item.mimeType.startsWith('image/')),
+    folders: items.filter(item => item.mimeType === 'application/vnd.google-apps.folder'),
+    nextPageToken: page.nextPageToken || ''
+  };
 }
 
 function corsHeaders(request, env) {
@@ -136,11 +142,23 @@ export default {
         const folder = folderInfo(folderLink);
         const id = url.searchParams.get('id') || '';
         const fileKey = url.searchParams.get('resourceKey') || '';
+        let parentPath;
+        try { parentPath = JSON.parse(url.searchParams.get('parentPath') || '[]'); } catch { throw new HttpError(400, 'Invalid image parent path.'); }
+        if (!Array.isArray(parentPath) || parentPath.length > 20 || parentPath.some(item => !item || !/^[\w-]+$/.test(item.id) || (item.resourceKey && !/^[\w-]+$/.test(item.resourceKey)))) throw new HttpError(400, 'Invalid image parent path.');
         if (!folder?.id || !/^[\w-]+$/.test(id)) throw new HttpError(400, 'Invalid image request.');
-        const keys = [folder.key ? folder.id + '/' + folder.key : '', fileKey ? id + '/' + fileKey : ''].filter(Boolean).join(',');
+        let expectedParent = folder.id;
+        const ancestorKeys = [folder.key ? folder.id + '/' + folder.key : ''];
+        for (const ancestor of parentPath) {
+          if (ancestor.resourceKey) ancestorKeys.push(ancestor.id + '/' + ancestor.resourceKey);
+          const ancestorParams = new URLSearchParams({ key: env.GOOGLE_DRIVE_API_KEY || '', fields: 'id,parents,mimeType', supportsAllDrives: 'true' });
+          const meta = await (await drive('files/' + encodeURIComponent(ancestor.id) + '?' + ancestorParams, env, ancestorKeys.join(','))).json();
+          if (meta.mimeType !== 'application/vnd.google-apps.folder' || !meta.parents?.includes(expectedParent)) throw new HttpError(403, 'Image folder is not inside this event folder.');
+          expectedParent = ancestor.id;
+        }
+        const keys = [...ancestorKeys, fileKey ? id + '/' + fileKey : ''].filter(Boolean).join(',');
         const metadataParams = new URLSearchParams({ key: env.GOOGLE_DRIVE_API_KEY || '', fields: 'id,parents,mimeType', supportsAllDrives: 'true' });
         const metadata = await (await drive('files/' + encodeURIComponent(id) + '?' + metadataParams, env, keys)).json();
-        if (!metadata.parents?.includes(folder.id)) throw new HttpError(403, 'Image is not in this event folder.');
+        if (!metadata.parents?.includes(expectedParent)) throw new HttpError(403, 'Image is not in this event folder.');
         const mediaParams = new URLSearchParams({ key: env.GOOGLE_DRIVE_API_KEY || '', alt: 'media', supportsAllDrives: 'true' });
         const media = await drive('files/' + encodeURIComponent(id) + '?' + mediaParams, env, keys);
         return new Response(media.body, { status: 200, headers: { ...cors, 'Content-Type': metadata.mimeType || 'application/octet-stream', 'Cache-Control': 'private, max-age=300' } });
