@@ -58,34 +58,34 @@ async function drive(path, env, keys = '') {
   if (!response.ok) {
     let detail;
     try { detail = (await response.json()).error?.message; } catch { /* use fallback */ }
-    throw new HttpError(response.status, detail || 'Google Drive API returned ' + response.status + '.');
+    const hint = response.status === 403 ? ' Check that Google Drive API is enabled for this key and that this folder is shared as Anyone with the link — Viewer.' : response.status === 404 ? ' Check the folder ID and its sharing settings.' : '';
+    throw new HttpError(response.status, (detail || 'Google Drive API returned ' + response.status + '.') + hint);
   }
   return response;
 }
 
-async function listImages(link, env) {
+async function verifyFolder(link, env) {
+  const folder = folderInfo(link);
+  if (!folder?.id) throw new HttpError(400, 'Paste a valid Google Drive folder link.');
+  const params = new URLSearchParams({ key: env.GOOGLE_DRIVE_API_KEY || '', fields: 'id,mimeType', supportsAllDrives: 'true' });
+  const meta = await (await drive('files/' + encodeURIComponent(folder.id) + '?' + params, env, folder.key ? folder.id + '/' + folder.key : '')).json();
+  if (meta.mimeType !== 'application/vnd.google-apps.folder') throw new HttpError(400, 'That Drive link is not a folder.');
+  return folder;
+}
+
+async function listImages(link, env, pageToken = '') {
   const folder = folderInfo(link);
   if (!folder?.id) throw new HttpError(400, 'Paste a valid Google Drive folder link.');
   const query = "'" + folder.id + "' in parents and trashed = false and mimeType contains 'image/'";
-  const files = [];
-  let pageToken = '';
-  do {
-    const params = new URLSearchParams({
-      key: env.GOOGLE_DRIVE_API_KEY,
-      q: query,
-      pageSize: '1000',
-      orderBy: 'name',
-      fields: 'nextPageToken,files(id,name,mimeType,resourceKey)',
-      supportsAllDrives: 'true',
-      includeItemsFromAllDrives: 'true'
-    });
-    if (pageToken) params.set('pageToken', pageToken);
-    const response = await drive('files?' + params, env, folder.key ? folder.id + '/' + folder.key : '');
-    const page = await response.json();
-    files.push(...(page.files || []));
-    pageToken = page.nextPageToken || '';
-  } while (pageToken);
-  return { folder, files };
+  const params = new URLSearchParams({
+    key: env.GOOGLE_DRIVE_API_KEY || '', q: query, pageSize: '100', orderBy: 'name',
+    fields: 'nextPageToken,files(id,name,mimeType,resourceKey)',
+    supportsAllDrives: 'true', includeItemsFromAllDrives: 'true'
+  });
+  if (pageToken) params.set('pageToken', pageToken);
+  const response = await drive('files?' + params, env, folder.key ? folder.id + '/' + folder.key : '');
+  const page = await response.json();
+  return { folder, files: page.files || [], nextPageToken: page.nextPageToken || '' };
 }
 
 function corsHeaders(request, env) {
@@ -113,12 +113,12 @@ export default {
         let body;
         try { body = await request.json(); } catch { throw new HttpError(400, 'Invalid request body.'); }
         const folderLink = String(body.folderLink || '');
-        const listed = await listImages(folderLink, env);
+        await verifyFolder(folderLink, env);
         const exp = Date.now() + TTL_MS;
         const token = await tokenFor({ folderLink, exp }, env.EVENT_TOKEN_SECRET);
         const eventUrl = new URL(env.APP_PUBLIC_URL);
         eventUrl.searchParams.set('event', token);
-        return json({ eventUrl: eventUrl.href, expiresAt: new Date(exp).toISOString(), photoCount: listed.files.length }, 201, cors);
+        return json({ eventUrl: eventUrl.href, expiresAt: new Date(exp).toISOString() }, 201, cors);
       }
 
       if (request.method === 'GET' && url.pathname.startsWith('/api/events/')) {
@@ -127,7 +127,7 @@ export default {
       }
 
       if (request.method === 'GET' && url.pathname === '/api/photos') {
-        const listed = await listImages(url.searchParams.get('folder') || '', env);
+        const listed = await listImages(url.searchParams.get('folder') || '', env, url.searchParams.get('pageToken') || '');
         return json(listed, 200, cors);
       }
 
