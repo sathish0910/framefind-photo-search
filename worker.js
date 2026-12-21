@@ -1,4 +1,4 @@
-const TTL_MS = 24 * 60 * 60 * 1000;
+const TTL_MS = 72 * 60 * 60 * 1000;
 
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });

@@ -23,7 +23,7 @@ Cloudflare currently lists 100,000 Worker requests per day on its free plan. Lim
 4. Copy the Worker’s `https://…workers.dev` URL. Set `window.FRAMEFIND_API_BASE` in `config.js` to that URL, commit the change to `main`, and wait for GitHub Pages to publish it.
 5. Share the Drive event folder as **Anyone with the link — Viewer**. Paste that folder link into FrameFind and select **Generate QR code**.
 
-Each generated event URL expires after 24 hours. Generate a new QR for later use. Since the Drive folder is link-shared, anyone who receives its QR can access the folder’s images.
+Each generated event URL expires after 72 hours. Generate a new QR for later use. Since the Drive folder is link-shared, anyone who receives its QR can access the folder’s images.
 
 ## Local API
 
